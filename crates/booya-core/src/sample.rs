@@ -61,7 +61,7 @@ pub fn make(dir: &Path, speech: bool, secrets: bool) -> Result<PathBuf> {
         cmd.args(["-f", "lavfi", "-i", &audio_in]);
     }
     let status = cmd
-        .args(["-vf", &vf, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+        .args(["-vf", &vf, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]).args(crate::ffmpeg::AAC).args(["-shortest"])
         .arg(&video)
         .status()?;
     if !status.success() {

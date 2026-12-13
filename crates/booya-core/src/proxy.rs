@@ -113,7 +113,7 @@ pub fn build(cache_dir: &Path, src: &Path, mut progress: impl FnMut(f64)) -> Res
             if !norm.is_empty() {
                 c.args(["-af", &norm]);
             }
-            c.args(["-c:a", "aac", "-b:a", "128k", "-ac", "2"]);
+            c.args(crate::ffmpeg::AAC).args(["-b:a", "128k", "-ac", "2"]);
         } else {
             c.arg("-an");
         }
@@ -246,7 +246,7 @@ pub fn build_audio(cache_dir: &Path, src: &Path) -> Result<AudioPreview> {
     if !norm.is_empty() {
         c.args(["-af", &norm]);
     }
-    c.args(["-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000", "-movflags", "+faststart", "-f", "mp4"]).arg(&part);
+    c.args(crate::ffmpeg::AAC).args(["-b:a", "128k", "-ac", "2", "-ar", "48000", "-movflags", "+faststart", "-f", "mp4"]).arg(&part);
     let o = c.output().context("run ffmpeg")?;
     if !o.status.success() {
         let _ = std::fs::remove_file(&part);
