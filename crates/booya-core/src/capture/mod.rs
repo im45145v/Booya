@@ -469,7 +469,7 @@ pub fn start(opts: &RecordOptions) -> Result<RecordingSession> {
         let args: Vec<String> = plan.args.iter().map(|a| if a == CLOCK_START { format!("-{epoch:.3}") } else { a.clone() }).collect();
         cmd.args(["-hide_banner", "-nostats", "-v", "error", "-y"]).args(&args);
         cmd.args(&plan.out_args);
-        cmd.args(crate::ffmpeg::best_encoder().capture_args()).args(["-pix_fmt", "yuv420p", "-c:a", "aac"]);
+        cmd.args(crate::ffmpeg::best_encoder().capture_args()).args(["-pix_fmt", "yuv420p"]).args(crate::ffmpeg::AAC);
         // Matroska is written as it goes, so even a killed recording keeps
         // what it has; flush packets so the file grows from the first second.
         cmd.args(["-flush_packets", "1"]).args(LIVE_MKV_ARGS);
