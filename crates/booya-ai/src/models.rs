@@ -207,24 +207,51 @@ pub fn list() -> Vec<ModelStatus> {
         .collect()
 }
 
+/// The error a download returns when it was stopped on purpose. The half
+/// downloaded file is already deleted when this comes back.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Download cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// True when `e` is a download that was stopped on purpose, not a failure.
+pub fn is_cancelled(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Cancelled>().is_some()
+}
+
 /// Download a model over HTTPS, enforcing the size cap and the pinned
 /// SHA-256 before anything is moved into place or extracted.
 /// `progress(done, total)` is called as bytes arrive.
 pub fn download(id: &str, progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+    download_cancellable(id, progress, || false)
+}
+
+/// Like [`download`], but stops as soon as `cancelled()` returns true. It is
+/// asked after every chunk (64 KB), so a cancel lands within a moment on any
+/// working connection. The `.part` file is deleted and nothing is installed.
+pub fn download_cancellable(id: &str, progress: impl FnMut(u64, u64), cancelled: impl Fn() -> bool) -> Result<PathBuf> {
     let m = find(id)?;
     let mut progress = progress;
-    match download_from(&m, m.url, &mut progress) {
+    match download_from(&m, m.url, &mut progress, &cancelled) {
         Ok(p) => Ok(p),
+        // A cancel is not a failure, so it must not start the mirror.
+        Err(first) if is_cancelled(&first) => Err(first),
         Err(first) if !m.mirror.is_empty() => {
             // The primary host can go away or refuse downloads (the OCR
             // bucket answers 403 today). Try the pinned mirror.
-            download_from(&m, m.mirror, &mut progress).map_err(|second| anyhow::anyhow!("{first:#}; mirror also failed: {second:#}"))
+            download_from(&m, m.mirror, &mut progress, &cancelled).map_err(|second| anyhow::anyhow!("{first:#}; mirror also failed: {second:#}"))
         }
         Err(e) => Err(e),
     }
 }
 
-fn download_from(m: &ModelInfo, url: &str, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
+fn download_from(m: &ModelInfo, url: &str, mut progress: impl FnMut(u64, u64), cancelled: impl Fn() -> bool) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let dir = models_dir();
     std::fs::create_dir_all(&dir)?;
@@ -237,6 +264,9 @@ fn download_from(m: &ModelInfo, url: &str, mut progress: impl FnMut(u64, u64)) -
     }
     let cap = size_cap(m);
     let tmp = dir.join(format!("{}.part", m.file));
+    if cancelled() {
+        return Err(Cancelled.into());
+    }
     let resp = ureq::get(url).call().with_context(|| format!("download {url}"))?;
     let total = resp
         .headers()
@@ -262,6 +292,9 @@ fn download_from(m: &ModelInfo, url: &str, mut progress: impl FnMut(u64, u64)) -
             h.update(&buf[..n]);
             done += n as u64;
             progress(done, total);
+            if cancelled() {
+                return Err(Cancelled.into());
+            }
         }
         f.flush()?;
         Ok(())
@@ -270,6 +303,9 @@ fn download_from(m: &ModelInfo, url: &str, mut progress: impl FnMut(u64, u64)) -
     let got = hex(&h.finalize());
     if let Err(e) = res {
         let _ = std::fs::remove_file(&tmp);
+        if is_cancelled(&e) {
+            return Err(e);
+        }
         return Err(e.context(format!("download of {} failed (limit {} bytes)", m.id, cap)));
     }
     if got != m.sha256 {
@@ -391,19 +427,52 @@ mod tests {
         };
         let leaked: &'static str = Box::leak(real.into_boxed_str());
         let ok = fake("ok.bin", &body, leaked);
-        let p = download_from(&ok, &serve(body.clone()), |_, _| {}).unwrap();
+        let p = download_from(&ok, &serve(body.clone()), |_, _| {}, || false).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), body);
 
         let bad = fake("bad.bin", &body, "00");
-        let e = download_from(&bad, &serve(body.clone()), |_, _| {}).unwrap_err().to_string();
+        let e = download_from(&bad, &serve(body.clone()), |_, _| {}, || false).unwrap_err().to_string();
         assert!(e.contains("checksum mismatch"), "{e}");
         assert!(!dir.join("bad.bin").exists() && !dir.join("bad.bin.part").exists());
 
         // A server sending far more than expected is cut off.
         let mut small = fake("big.bin", b"x", leaked);
         small.size = 1;
-        let e = download_from(&small, &serve(vec![0u8; 3_000_000]), |_, _| {}).unwrap_err().to_string();
+        let e = download_from(&small, &serve(vec![0u8; 3_000_000]), |_, _| {}, || false).unwrap_err().to_string();
         assert!(e.contains("more than the expected"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelled_download_leaves_nothing_behind() {
+        let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("booya-dl-cancel-{}", std::process::id()));
+        std::env::set_var("BOOYA_MODELS_DIR", &dir);
+        // Larger than one 64 KB chunk, so the cancel lands mid download.
+        let body = vec![7u8; 300_000];
+        let real = {
+            use sha2::{Digest, Sha256};
+            hex(&Sha256::digest(&body))
+        };
+        let leaked: &'static str = Box::leak(real.into_boxed_str());
+        let m = fake("cancel.bin", &body, leaked);
+
+        // Cancelled after the first chunk arrives.
+        let seen = std::cell::Cell::new(0u64);
+        let e = download_from(&m, &serve(body.clone()), |d, _| seen.set(d), || seen.get() > 0).unwrap_err();
+        assert!(is_cancelled(&e), "{e:#}");
+        assert_eq!(e.to_string(), "Download cancelled");
+        assert!(seen.get() < body.len() as u64, "stopped before the end");
+        assert!(!dir.join("cancel.bin").exists() && !dir.join("cancel.bin.part").exists());
+
+        // Cancelled before it starts: no request is needed to say so.
+        let e = download_from(&m, "http://127.0.0.1:9/never", |_, _| {}, || true).unwrap_err();
+        assert!(is_cancelled(&e), "{e:#}");
+
+        // A failure is not a cancel.
+        let bad = fake("bad2.bin", &body, "00");
+        let e = download_from(&bad, &serve(body.clone()), |_, _| {}, || false).unwrap_err();
+        assert!(!is_cancelled(&e), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

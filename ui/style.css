@@ -435,6 +435,7 @@ pre.code { background: var(--surface-2); border: 1px solid var(--line); border-r
 .ai-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
 .ai-actions:not(:has(:not([hidden]))) { display: none; }
 .bar-wrap { display: grid; gap: var(--sp-1); margin-top: var(--sp-2); }
+#ai-dl-cancel { justify-self: start; }
 .err-text { color: var(--danger); font-size: var(--fs-sm); }
 
 /* Background photo */

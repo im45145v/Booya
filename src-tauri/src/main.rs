@@ -60,6 +60,10 @@ struct AppState {
     cancel_auto_edit: std::sync::atomic::AtomicBool,
     /// Set by the Cancel button while a video export runs.
     cancel_export: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Model downloads Cancel was pressed for, by model id ("all" for the
+    /// recommended set). Checked after every chunk, so a download stops
+    /// within a moment and its half written file is deleted.
+    cancel_download: Mutex<HashSet<String>>,
     /// Exports running now. Installing an update restarts the app, which
     /// would kill them halfway.
     exports: std::sync::atomic::AtomicUsize,
@@ -1376,16 +1380,35 @@ fn models_list() -> serde_json::Value {
 
 #[tauri::command]
 async fn model_download(app: tauri::AppHandle, id: String) -> R<()> {
+    download_starts(&app, &id);
     blocking(move || {
         let task = format!("download:{id}");
-        models::download(&id, |d, t| {
+        models::download_cancellable(&id, |d, t| {
             progress(&app, &task, if t > 0 { d as f64 / t as f64 } else { 0.0 }, &format!("{} / {}", models::human(d), models::human(t)),
             )
-        })
+        }, || download_cancelled(&app, &id))
             .map(|_| ())
             .map_err(e)
     })
     .await
+}
+
+/// Forget an earlier Cancel for `id`, so a new download of it can run.
+fn download_starts(app: &tauri::AppHandle, id: &str) {
+    app.state::<AppState>().cancel_download.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+}
+
+/// True once Cancel was pressed for the download of `id`.
+fn download_cancelled(app: &tauri::AppHandle, id: &str) -> bool {
+    app.state::<AppState>().cancel_download.lock().unwrap_or_else(|p| p.into_inner()).contains(id)
+}
+
+/// Stops the running download of one model, or of the recommended set when
+/// `id` is "all". The command that started it then fails with "Download
+/// cancelled", and nothing of the half downloaded file is kept.
+#[tauri::command]
+fn cancel_model_download(app: tauri::AppHandle, id: String) {
+    app.state::<AppState>().cancel_download.lock().unwrap_or_else(|p| p.into_inner()).insert(id);
 }
 
 #[tauri::command]
@@ -2148,6 +2171,7 @@ async fn ai_self_test(id: String) -> R<booya_ai::status::TestResult> {
 /// Progress arrives as `ai-progress` events with the task `download:all`.
 #[tauri::command]
 async fn models_download_recommended(app: tauri::AppHandle) -> R<usize> {
+    download_starts(&app, "all");
     blocking(move || {
         let todo = booya_ai::status::missing_recommended();
         let total: u64 = todo.iter().map(|m| m.size).sum::<u64>().max(1);
@@ -2157,12 +2181,12 @@ async fn models_download_recommended(app: tauri::AppHandle) -> R<usize> {
             let base = done_before;
             let id = m.id;
             let title = m.title;
-            models::download(id, |d, _t| {
+            models::download_cancellable(id, |d, _t| {
                 let all = (base + d) as f64 / total as f64;
                 progress(&app, "download:all", all.min(1.0), &format!("{title} ({} of {})", models::human(base + d), models::human(total)),
                 );
-            })
-            .map_err(|err| format!("{title}: {err:#}"))?;
+            }, || download_cancelled(&app, "all"))
+            .map_err(|err| if models::is_cancelled(&err) { err.to_string() } else { format!("{title}: {err:#}") })?;
             done_before += m.size;
             n += 1;
         }
@@ -2873,6 +2897,7 @@ fn main() {
             ai_demo_ready,
             cancel_auto_edit,
             cancel_export,
+            cancel_model_download,
             reveal,
             ffmpeg_status,
             pick_save,
