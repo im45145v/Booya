@@ -789,17 +789,21 @@ async function aiTask(label, fn, options = {}) {
   if (!project || busy) return;
   if (playing) setPlaying(false);
   busy = true; readPanel(); checkpoint(); enableControls();
-  $('ready-cancel').hidden = !options.cancellable;
-  $('ready-cancel').disabled = false;
+  // Auto edit has its own big Cancel in its card; the tools use the small one
+  // in the status bar, next to the progress bar, so it is in view wherever
+  // the pane is scrolled.
+  const cancelBtn = options.cancellable ? $(options.cancelButton || 'ai-cancel') : null;
+  $('ready-cancel').hidden = $('ai-cancel').hidden = true;
+  if (cancelBtn) { cancelBtn.hidden = false; cancelBtn.disabled = false; }
   $('ai-bar-wrap').hidden = false; $('ai-bar-wrap').classList.add('indet'); status(label + '...', 'busy');
   try { await fn(); markDone(2); } catch (e) {
-    if (/Auto edit cancelled/i.test(String(e))) status('Auto edit cancelled. No partial edits were applied.', 'info');
+    if (/(Auto edit|transcription|redaction) cancelled/i.test(String(e))) status(options.cancelledText || 'Auto edit cancelled. No partial edits were applied.', 'info');
     else {
       fail(e);
       if (/model|install|download/i.test(String(e))) showModels(humanError(e));
     }
   }
-  busy = false; $('ready-cancel').hidden = true; $('ai-bar-wrap').hidden = true; enableControls(); refreshModels(); loadAiStatus();
+  busy = false; $('ready-cancel').hidden = $('ai-cancel').hidden = true; $('ai-bar-wrap').hidden = true; enableControls(); refreshModels(); loadAiStatus();
 }
 window.__TAURI__.event.listen('ai-progress', e => {
   const p = e.payload;
@@ -818,12 +822,16 @@ $('ready-btn').onclick = () => aiTask('Running auto edit', async () => {
     `<li class="done">${icon('i-check')}<span><b>Length</b><small>${fmt(r.report.before_ms)} to ${fmt(r.report.after_ms)}. Ctrl+Z undoes everything at once.</small></span></li>`;
   const skipped = r.report.steps.filter(s => s.state !== 'done').length;
   status(skipped ? `Auto edit done, ${skipped} step(s) skipped. The Auto edit tab says why.` : 'Auto edit done. Press Space to watch it, then Export.', 'success');
-}, { cancellable: true });
-$('ready-cancel').onclick = async () => {
-  $('ready-cancel').disabled = true;
+}, { cancellable: true, cancelButton: 'ready-cancel' });
+// One cancel command serves auto edit, Transcribe and Blur secrets: only one
+// AI task runs at a time.
+async function cancelAiTask(btn) {
+  btn.disabled = true;
   status('Cancelling at the next safe checkpoint...', 'busy');
-  try { await invoke('cancel_auto_edit'); } catch (e) { $('ready-cancel').disabled = false; fail(e); }
-};
+  try { await invoke('cancel_auto_edit'); } catch (e) { btn.disabled = false; fail(e); }
+}
+$('ready-cancel').onclick = () => cancelAiTask($('ready-cancel'));
+$('ai-cancel').onclick = () => cancelAiTask($('ai-cancel'));
 $('ai-transcribe').onclick = () => aiTask('Transcribing', async () => {
   const cloud = await confirmCloud('stt');
   if (cloud === null) return status('Cancelled. Nothing was sent.', 'info');
@@ -836,7 +844,7 @@ $('ai-transcribe').onclick = () => aiTask('Transcribing', async () => {
   }
   r.project.caption_style.burn_in = true; applyResult(r.project);
   status(`Captions ready, all offline. ${rp.words} words (${rp.fillers} filler words). They are burned in; switch that off in Style.`, 'success');
-});
+}, { cancellable: true, cancelledText: 'Transcribing cancelled. Your captions were left as they were.' });
 // Auto cut proposes first. Nothing is removed until the red bands on the timeline have been reviewed.
 function clearProposal() { tl.proposed = null; $('cut-review').hidden = true; tl.draw(); }
 function showProposal(cuts, had) {
@@ -868,7 +876,7 @@ $('ai-redact').onclick = () => aiTask('Scanning for secrets', async () => {
   const r = await invoke('ai_redact', { project });
   applyResult(r.project);
   status(r.report.found.length ? `Found ${r.report.found.length} secret${r.report.found.length === 1 ? '' : 's'} (${[...new Set(r.report.found.map(f => f[0]))].join(', ')}) and blurred ${r.report.added} region${r.report.added === 1 ? '' : 's'}.` : 'Found 0 secrets on the sampled frames. Still watch the export before sharing.', 'success');
-});
+}, { cancellable: true, cancelledText: 'Scan cancelled. No blur was added.' });
 $('ai-interactive').onclick = async () => {
   if (!project || busy) return;
   readPanel();
