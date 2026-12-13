@@ -628,7 +628,7 @@ fn remux_inner(mkv: &Path, join: Join) -> Result<Remuxed> {
     if let Some(f) = &align {
         // Video is copied, audio is re-encoded with the alignment. `-shortest`
         // ends the file with the video, as the padded audio never ends.
-        cmd.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-af", f, "-shortest"]);
+        cmd.args(["-c:v", "copy"]).args(crate::ffmpeg::AAC).args(["-b:a", "160k", "-af", f, "-shortest"]);
     } else {
         cmd.args(["-c", "copy"]);
     }

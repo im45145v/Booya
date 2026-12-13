@@ -63,7 +63,11 @@ pub fn make_reference(path: &Path, secs: u32, with_video: bool, with_audio: bool
     }
     if with_audio {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        c.args(["-c:a", if ext == "mkv" && !with_video { "pcm_f32le" } else { "aac" }]);
+        if ext == "mkv" && !with_video {
+            c.args(["-c:a", "pcm_f32le"]);
+        } else {
+            c.args(crate::ffmpeg::AAC);
+        }
         if with_video && audio_start_ms == 0.0 {
             c.arg("-shortest");
         }
