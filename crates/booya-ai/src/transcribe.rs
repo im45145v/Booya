@@ -156,6 +156,20 @@ pub fn transcribe_with_cancel(
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<CaptionWord>> {
     let audio = booya_core::audio::decode_mono(video, 16_000)?;
+    transcribe_samples_with_cancel(audio, model, language, vocabulary, cancelled)
+}
+
+/// Like [`transcribe_with_cancel`], from 16 kHz mono samples the caller has
+/// already decoded. Decoding a long recording's sound is a full ffmpeg pass
+/// (about 1.8 s for ten minutes of 1080p), so the auto edit pipeline decodes
+/// once and hands the same samples to every step.
+pub fn transcribe_samples_with_cancel(
+    audio: Vec<f32>,
+    model: &Path,
+    language: Option<&str>,
+    vocabulary: Option<&str>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<CaptionWord>> {
     anyhow::ensure!(!cancelled(), "transcription cancelled");
     if audio.is_empty() {
         return Ok(Vec::new());
@@ -833,6 +847,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn samples_can_be_transcribed_without_decoding_again() {
+        // Silence never reaches whisper, so no model file is needed here.
+        let model = std::path::Path::new("no-such-model.bin");
+        let w = transcribe_samples_with_cancel(vec![0.0; 16_000 * 3], model, None, None, || false).unwrap();
+        assert!(w.is_empty());
+        let e = transcribe_samples_with_cancel(vec![0.0; 16_000], model, None, None, || true).unwrap_err();
+        assert!(e.to_string().contains("cancelled"), "{e}");
+    }
 
     #[test]
     fn a_noise_floor_is_not_audible_and_speech_level_sound_is() {
