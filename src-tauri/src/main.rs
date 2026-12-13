@@ -56,7 +56,8 @@ struct AppState {
     /// Set by the countdown page when it has shown its last number.
     countdown_done: std::sync::atomic::AtomicBool,
     /// Auto edit observes cancellation between steps, transcription windows,
-    /// and OCR frames.
+    /// and OCR frames. The Transcribe and Blur secrets tools use the same flag,
+    /// since only one AI task runs at a time.
     cancel_auto_edit: std::sync::atomic::AtomicBool,
     /// Set by the Cancel button while a video export runs.
     cancel_export: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -1425,17 +1426,24 @@ struct AiResult<T> {
 #[tauri::command]
 async fn ai_transcribe(app: tauri::AppHandle, mut project: Project, model: Option<String>, cloud: Option<bool>,
 ) -> R<AiResult<pipeline::TranscribeReport>> {
+    ai_task_starts(&app);
     blocking(move || {
         let report = match cloud_key_for(Task::Stt)?.filter(|_| cloud.unwrap_or(false)) {
             Some((cfg, p, key)) => {
                 progress(&app, "transcribe", 0.1, &format!("Sending the audio to {}...", p.info().name),
                 );
-                pipeline::transcribe_project_cloud(&mut project, &cfg, p, &key, None).map_err(e)?
+                // One request: it can't be stopped halfway, but a cancel
+                // pressed meanwhile still means nothing is applied.
+                let r = pipeline::transcribe_project_cloud(&mut project, &cfg, p, &key, None).map_err(e)?;
+                if ai_task_cancelled(&app) {
+                    return Err("transcription cancelled".into());
+                }
+                r
             }
             None => {
                 progress(&app, "transcribe", 0.1, "Listening (runs on this computer)...",
                 );
-                pipeline::transcribe_project(&mut project, model.as_deref(), None).map_err(e)?
+                pipeline::transcribe_project_cancellable(&mut project, model.as_deref(), None, || ai_task_cancelled(&app)).map_err(e)?
             }
         };
         progress(&app, "transcribe", 1.0, "Done");
@@ -1459,10 +1467,11 @@ async fn ai_autocut(mut project: Project, fillers: bool, silences: bool, min_sil
 #[tauri::command]
 async fn ai_redact(app: tauri::AppHandle, mut project: Project,
 ) -> R<AiResult<pipeline::RedactReport>> {
+    ai_task_starts(&app);
     blocking(move || {
-        let report = pipeline::redact_project(&mut project, 500.0, false, |p| {
+        let report = pipeline::redact_project_cancellable(&mut project, 500.0, false, |p| {
             progress(&app, "redact", p, "Scanning frames for sensitive text...")
-        }).map_err(e)?;
+        }, || ai_task_cancelled(&app)).map_err(e)?;
         Ok(AiResult { project, report })
     })
     .await
@@ -1629,17 +1638,11 @@ async fn make_sample(app: tauri::AppHandle) -> R<serde_json::Value> {
 #[tauri::command]
 async fn ai_demo_ready(app: tauri::AppHandle, mut project: Project, zoom: bool, captions: bool, cut: bool, blur: bool, denoise: bool, cut_pauses: Option<bool>,
 ) -> R<AiResult<pipeline::ReadyReport>> {
-    app.state::<AppState>()
-        .cancel_auto_edit
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    ai_task_starts(&app);
     blocking(move || {
         let o = pipeline::ReadyOptions { zoom, captions, cut, cut_silences: cut_pauses.unwrap_or(false), blur, denoise, ..Default::default() };
         let report = pipeline::demo_ready_cancellable(&mut project, &o, |p, m| progress(&app, "ready", p, m),
-            || {
-                app.state::<AppState>()
-                    .cancel_auto_edit
-                    .load(std::sync::atomic::Ordering::SeqCst)
-            },
+            || ai_task_cancelled(&app),
         )
         .map_err(e)?;
         Ok(AiResult { project, report })
@@ -1655,6 +1658,19 @@ fn cancel_export(app: tauri::AppHandle) {
         .store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Clears an earlier cancel before auto edit, Transcribe or Blur secrets runs.
+fn ai_task_starts(app: &tauri::AppHandle) {
+    app.state::<AppState>().cancel_auto_edit.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True once Cancel was pressed for the running AI task.
+fn ai_task_cancelled(app: &tauri::AppHandle) -> bool {
+    app.state::<AppState>().cancel_auto_edit.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Stops the running auto edit, Transcribe or Blur secrets at its next
+/// checkpoint (a step, a Whisper window or an OCR frame). Nothing it did so
+/// far is applied.
 #[tauri::command]
 fn cancel_auto_edit(app: tauri::AppHandle) {
     app.state::<AppState>()
