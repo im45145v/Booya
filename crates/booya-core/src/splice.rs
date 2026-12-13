@@ -278,7 +278,7 @@ pub fn join_media(src: &Path, take: &Path, sp: &Splice, out: &Path, w: u32, h: u
     c.args(["-v", "error", "-nostdin", "-y", "-i"]).arg(ffmpeg::file_url(src)).arg("-i").arg(ffmpeg::file_url(take));
     c.args(["-filter_complex", &f, "-map", "[v]"]);
     if any_audio {
-        c.args(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]);
+        c.args(["-map", "[a]"]).args(crate::ffmpeg::AAC).args(["-b:a", "192k"]);
     }
     c.args(best_encoder().export_args(w, h, fps)).args(["-pix_fmt", "yuv420p", "-r", &format!("{fps:.3}"), "-movflags", "+faststart", "-f", "mp4"]).arg(&tmp);
     c.stdout(Stdio::null()).stderr(Stdio::piped());

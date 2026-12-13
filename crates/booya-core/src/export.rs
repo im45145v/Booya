@@ -334,7 +334,7 @@ fn export_passthrough(project: &Project, out: &Path, progress: &mut dyn FnMut(f6
         let ap = with_audio_lead(project, false);
         let m = if ap.audio.normalize { measure_export_audio(&ap, &project.source) } else { None };
         let graph = pad_audio_graph(&audio_graph(&ap, 0, &post_chain(&ap, m.as_ref(), true)), 0.0, project.output_duration_ms() / 1000.0);
-        cmd.args(["-filter_complex", &graph, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]);
+        cmd.args(["-filter_complex", &graph, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy"]).args(ffmpeg::AAC).args(["-b:a", "192k", "-ar", "48000"]);
     }
     cmd.args(["-movflags", "+faststart"]);
     cmd.arg(ffmpeg::file_url(out));
@@ -579,7 +579,7 @@ fn export_encoded(project: &Project, out: &Path, enc: crate::ffmpeg::Encoder, pr
         Format::Mp4 => {
             if with_audio {
                 add_audio_inputs(&mut cmd);
-                cmd.args(["-filter_complex", &audio_graph_text, "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]);
+                cmd.args(["-filter_complex", &audio_graph_text, "-map", "0:v", "-map", "[aout]"]).args(ffmpeg::AAC).args(["-b:a", "192k", "-ar", "48000"]);
             }
             cmd.args(enc.export_args(ow, oh, fps)).args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
         }
