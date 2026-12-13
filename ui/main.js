@@ -987,12 +987,27 @@ async function showModels(note) {
       <button class="btn ${x.installed ? 'ghost' : ''}" data-id="${x.id}" data-act="${x.installed ? 'delete' : 'download'}">${x.installed ? 'Delete' : 'Download ' + x.size_human}</button>
       <div class="bar" data-model="${x.id}" hidden><div></div></div></div>`).join(''));
   document.querySelectorAll('#modal-body button[data-id]').forEach(b => (b.onclick = async () => {
-    b.disabled = true; b.textContent = b.dataset.act === 'delete' ? 'Deleting...' : 'Downloading...';
-    try { await invoke(b.dataset.act === 'delete' ? 'model_delete' : 'model_download', { id: b.dataset.id }); } catch (e) { fail(e); }
+    // While a model downloads, its button is the way to stop it.
+    if (b.dataset.act === 'cancel') return cancelDownload(b, b.dataset.id);
+    const del = b.dataset.act === 'delete';
+    if (del) { b.disabled = true; b.textContent = 'Deleting...'; }
+    else { b.dataset.act = 'cancel'; b.textContent = 'Cancel'; b.title = 'Stop this download. Nothing of it is kept.'; }
+    try { await invoke(del ? 'model_delete' : 'model_download', { id: b.dataset.id }); } catch (e) { downloadFailed(e); }
     showModels(); refreshModels();
   }));
 }
 $('ai-models').onclick = () => showModels();
+// A model download can be stopped: Rust checks after every chunk and deletes
+// the half written file, then the download fails with "Download cancelled".
+const downloadWasCancelled = e => /Download cancelled/i.test(String(e));
+function downloadFailed(e) {
+  if (downloadWasCancelled(e)) status('Download cancelled. Nothing of it was kept.', 'info');
+  else fail(e);
+}
+function cancelDownload(b, id) {
+  b.disabled = true; b.textContent = 'Cancelling...';
+  invoke('cancel_model_download', { id }).catch(e => { b.disabled = false; b.textContent = 'Cancel'; fail(e); });
+}
 
 // ---------- Theme ----------
 function setTheme(t) {
@@ -1534,12 +1549,17 @@ function renderAiStatus() {
   const total = s.recommended_missing.reduce((a, m) => a + m.size, 0);
   $('ai-dl-all').querySelector('span').textContent = `Download recommended models (${(total / 1e6).toFixed(0)} MB)`;
   document.querySelectorAll('#ai-status [data-dl]').forEach(b => (b.onclick = async () => {
+    if (b.dataset.current) return cancelDownload(b, b.dataset.current);
     // Downloading: the card shows a bar (indeterminate until per model progress exists) and the word.
     const card = b.closest('.model'); const stEl = [...card.querySelectorAll('.kv')].pop();
     if (stEl) stEl.innerHTML = 'Downloading<span class="lead" aria-hidden="true"></span><b>In progress</b>';
-    b.disabled = true; b.textContent = 'Downloading...';
+    b.textContent = 'Cancel'; b.title = 'Stop this download. Nothing of it is kept.';
     card.querySelector('.actions').insertAdjacentHTML('beforebegin', '<div class="seg-bar indet" aria-hidden="true">' + '<i></i>'.repeat(24) + '</div>');
-    try { for (const id of b.dataset.dl.split(',')) await invoke('model_download', { id }); status('Model downloaded. It is ready to use.', 'success'); } catch (e) { fail(e); }
+    try {
+      for (const id of b.dataset.dl.split(',')) { b.dataset.current = id; await invoke('model_download', { id }); }
+      status('Model downloaded. It is ready to use.', 'success');
+    } catch (e) { downloadFailed(e); }
+    delete b.dataset.current;
     loadAiStatus(); refreshModels();
   }));
   document.querySelectorAll('#ai-status [data-test]').forEach(b => (b.onclick = async () => {
@@ -1551,10 +1571,13 @@ function renderAiStatus() {
 }
 $('ai-dl-all').onclick = async () => {
   $('ai-dl-all').disabled = true; $('ai-dl-wrap').hidden = false; $('ai-dl-bar').style.width = '0%';
+  const c = $('ai-dl-cancel'); c.disabled = false; c.textContent = 'Cancel';
   try { const n = await invoke('models_download_recommended'); status(`Downloaded ${n} model${n === 1 ? '' : 's'}. Captions and secret blurring are ready.`, 'success'); }
-  catch (e) { fail(e); }
+  catch (e) { if (downloadWasCancelled(e)) status('Download cancelled. Models that finished before it are kept.', 'info'); else fail(e); }
+  c.disabled = true;
   $('ai-dl-all').disabled = false; setTimeout(() => ($('ai-dl-wrap').hidden = true), 1200); loadAiStatus(); refreshModels();
 };
+$('ai-dl-cancel').onclick = () => cancelDownload($('ai-dl-cancel'), 'all');
 $('ai-cloud-link').onclick = () => showSettings('cloud');
 $('rec-mic-dev').addEventListener('change', () => renderStatusSegs());
 window.__TAURI__.event.listen('ai-progress', e => {

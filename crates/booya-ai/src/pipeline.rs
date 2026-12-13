@@ -61,13 +61,15 @@ pub fn transcribe_project_cancellable(
         });
     }
     let model = speech_model(model)?;
-    let words = transcribe::transcribe_with_cancel(&p.source, &model, lang, None, cancelled)?;
+    // The samples decoded above serve every step below: whisper gets a copy
+    // (it normalises the level in place) and the timing fixes get the rest.
+    let words = transcribe::transcribe_samples_with_cancel(samples.clone(), &model, lang, None, cancelled)?;
     let name = model.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
     let mut r = if words.is_empty() {
         TranscribeReport { words: 0, fillers: 0, lines: p.captions.len(), model: String::new(), weak_model: false, reason: "no_speech".into(),
         }
     } else {
-        finish_transcript(p, words)?
+        finish_transcript(p, words, &samples)?
     };
     r.weak_model = name.contains("tiny");
     r.model = name;
@@ -81,21 +83,22 @@ pub fn transcribe_project_cloud(p: &mut Project, cfg: &crate::providers::CloudCo
     let samples = audio::decode_mono(&p.source, 16_000)?;
     let wav = crate::providers::wav_bytes(&samples, 16_000);
     let words = crate::providers::transcribe(cfg, provider, key, &wav, lang)?;
-    finish_transcript(p, words)
+    finish_transcript(p, words, &samples)
 }
 
-fn finish_transcript(p: &mut Project, mut words: Vec<booya_core::project::CaptionWord>,
+/// `samples` is the project's sound as 16 kHz mono, already decoded by the
+/// caller, used to snap word times to the voice.
+fn finish_transcript(p: &mut Project, mut words: Vec<booya_core::project::CaptionWord>, samples: &[f32],
 ) -> Result<TranscribeReport> {
     words.retain(|w| !captions::is_nonspeech(&w.text));
     if words.is_empty() || transcribe::only_hallucination(&words) {
         return Ok(TranscribeReport { words: 0, fillers: 0, lines: p.captions.len(), model: "cloud".into(), weak_model: false, reason: "no_speech".into(),
         });
     }
-    let samples = audio::decode_mono(&p.source, 16_000)?;
-    captions::snap_to_speech(&mut words, &audio::detect_silences(&samples, 16_000, -38.0, 250.0),
+    captions::snap_to_speech(&mut words, &audio::detect_silences(samples, 16_000, -38.0, 250.0),
     );
     // Captions never show before anyone speaks, whoever did the transcribing.
-    let tight = transcribe::voice_onsets(&samples, 16_000);
+    let tight = transcribe::voice_onsets(samples, 16_000);
     transcribe::fix_times(&mut words, &tight, &tight);
     p.captions = captions::words_to_captions(&words, 42, 900.0);
     Ok(TranscribeReport { words: words.len(), fillers: words.iter().filter(|w| captions::is_filler(&w.text)).count(), lines: p.captions.len(), model: "cloud".into(), weak_model: false, reason: String::new(),
