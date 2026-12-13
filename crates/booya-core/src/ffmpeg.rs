@@ -7,6 +7,12 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Stdio};
 
+/// AAC output with the fast coder. FFmpeg 9.1's default coder (twoloop) can
+/// stop making progress when silence is followed by sound, which froze
+/// exports with an intro card or a microphone that opened late. The fast
+/// coder has no such hang and sounds the same at these bitrates.
+pub const AAC: [&str; 4] = ["-c:a", "aac", "-aac_coder", "fast"];
+
 pub fn ffmpeg_bin() -> String {
     resolve("BOOYA_FFMPEG", "ffmpeg")
 }
@@ -773,5 +779,38 @@ mod url_tests {
         // Always a local absolute path, never a network URL ffmpeg would fetch.
         let rest = &u["file:".len()..];
         assert!(rest.starts_with('/') || rest.as_bytes().get(1) == Some(&b':'), "{u}");
+    }
+}
+
+#[cfg(test)]
+mod aac_tests {
+    use super::*;
+
+    /// Silence then sound at 192k is what froze FFmpeg 9.1's default AAC
+    /// coder. With `AAC` the encode has to finish and keep its length.
+    #[test]
+    fn silence_then_sound_encodes_to_aac_and_finishes() {
+        if !ffmpeg_found() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("booya-aac-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("a.m4a");
+        let ok = crate::proc::command(ffmpeg_bin())
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc=if(gt(t\\,1)\\,0.5*sin(2*PI*300*t)\\,0):s=48000:d=3"])
+            .args(AAC)
+            .args(["-b:a", "192k", "-ar", "48000"])
+            .arg(&out)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let x = crate::audio::decode_mono(&out, 8000).unwrap();
+        let secs = x.len() as f64 / 8000.0;
+        assert!((secs - 3.0).abs() < 0.1, "length {secs} s");
+        let peak = |a: usize, b: usize| x[a..b].iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak(800, 7200) < 0.01, "the first second stays quiet");
+        assert!(peak(9600, 22400) > 0.2, "the sound after it is kept");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
